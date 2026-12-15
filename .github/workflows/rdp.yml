@@ -1,0 +1,468 @@
+name: Runovacloud RDP
+run-name: Runovacloud ${{ inputs.session_id }} ${{ inputs.runner }} ${{ inputs.username }} ${{ inputs.minutes }}${{ inputs.root_sid != '' && format(' ~{0}', inputs.root_sid) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_id:
+        description: 'ID sesi (diisi otomatis oleh Runovacloud)'
+        required: true
+        type: string
+      runner:
+        description: 'Runner / versi OS'
+        required: true
+        default: windows-2022
+        type: choice
+        options:
+          - windows-2022
+          - windows-2025
+          - ubuntu-22.04
+          - ubuntu-24.04
+          - ubuntu-26.04
+          - windows-11-dockur
+      username:
+        description: 'Username akses desktop'
+        required: true
+        default: runova
+        type: string
+      minutes:
+        description: 'Durasi sesi (menit, maks 330)'
+        required: true
+        default: '330'
+        type: string
+      password:
+        description: 'Password desktop (dibuat otomatis oleh Runovacloud)'
+        required: true
+        type: string
+      purpose:
+        description: 'Tujuan penggunaan'
+        required: false
+        default: ''
+        type: string
+      drive_ticket:
+        description: 'Tiket Google Drive terenkripsi (diisi otomatis oleh Runovacloud)'
+        required: false
+        default: ''
+        type: string
+      drive_api:
+        description: 'URL Runovacloud (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      drive_folder:
+        description: 'ID folder Drive (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      drive_mode:
+        description: 'Mode Drive: down atau sync (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      save_settings:
+        description: 'Simpan pengaturan desktop: 1 atau kosong (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      extra:
+        description: 'Aplikasi, ringankan desktop, Pro (base64, diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      chain:
+        description: 'Sambung otomatis: nomor sesi lanjutan, kosong = mati (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      root_sid:
+        description: 'ID sesi awal untuk sesi lanjutan (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      idle:
+        description: 'Hentikan otomatis bila tidak ada koneksi selama N menit, kosong = mati (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      frp:
+        description: 'Relay frp: alamat|token|rentang port (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      tg_ticket:
+        description: 'Tiket notifikasi Telegram terenkripsi (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      ab_ticket:
+        description: 'Tiket perlindungan penyalahgunaan terenkripsi (diisi otomatis)'
+        required: false
+        default: ''
+        type: string
+      wf_ticket:
+        description: 'Tiket langkah workflow (diisi otomatis oleh Runovacloud)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+  id-token: write
+
+jobs:
+  rdp:
+    name: RDP ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner == 'windows-11-dockur' && 'ubuntu-latest' || inputs.runner }}
+    timeout-minutes: 355
+    env:
+      SID: ${{ inputs.session_id }}
+      WF_TICKET: ${{ inputs.wf_ticket }}
+      RLABEL: ${{ inputs.runner }}
+      RUSER: ${{ inputs.username }}
+      MINUTES: ${{ inputs.minutes }}
+      RPW: ${{ inputs.password }}
+      DRIVE_TICKET: ${{ inputs.drive_ticket }}
+      DRIVE_API: ${{ inputs.drive_api }}
+      DRIVE_FOLDER: ${{ inputs.drive_folder }}
+      DRIVE_MODE: ${{ inputs.drive_mode }}
+      SAVE_SETTINGS: ${{ inputs.save_settings }}
+      EXTRA: ${{ inputs.extra }}
+      CHAIN: ${{ inputs.chain }}
+      ROOT_SID: ${{ inputs.root_sid }}
+      IDLE: ${{ inputs.idle }}
+      PURPOSE: ${{ inputs.purpose }}
+      GH_TOKEN: ${{ github.token }}
+      NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
+      FRP: ${{ inputs.frp }}
+      TG_TICKET: ${{ inputs.tg_ticket }}
+      AB_TICKET: ${{ inputs.ab_ticket }}
+      RUN_STARTED: ${{ github.run_started_at }}
+    steps:
+
+      - name: Memeriksa input
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 0; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Menyiapkan desktop Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 1; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Menyiapkan desktop Linux
+        if: runner.os == 'Linux' && inputs.runner != 'windows-11-dockur'
+        shell: bash
+        run: |
+          wf_b="${WF_TICKET%%|*}"; wf_k="${WF_TICKET#*|}"; wf_c=""
+          for wf_i in 1 2 3 4 5 6; do
+            wf_o=""
+            if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              wf_o=$(curl -fsS --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=runovacloud" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p') || wf_o=""
+            fi
+            wf_c=$(curl -fsS --max-time 60 -X POST -H 'Content-Type: application/json' -d "{\"t\":\"$wf_k\",\"sid\":\"$SID\",\"n\":2,\"run\":\"$GITHUB_RUN_ID\",\"oidc\":\"$wf_o\"}" "$wf_b/api/wf") && [ -n "$wf_c" ] && break
+            wf_c=""; sleep $((wf_i * 2))
+          done
+          [ -n "$wf_c" ] || { echo 'Gagal mengambil langkah dari server Runovacloud.'; exit 1; }
+          eval "$wf_c"
+
+      - name: Menyiapkan Windows 11 (uji coba)
+        if: inputs.runner == 'windows-11-dockur'
+        shell: bash
+        run: |
+          wf_b="${WF_TICKET%%|*}"; wf_k="${WF_TICKET#*|}"; wf_c=""
+          for wf_i in 1 2 3 4 5 6; do
+            wf_o=""
+            if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              wf_o=$(curl -fsS --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=runovacloud" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p') || wf_o=""
+            fi
+            wf_c=$(curl -fsS --max-time 60 -X POST -H 'Content-Type: application/json' -d "{\"t\":\"$wf_k\",\"sid\":\"$SID\",\"n\":3,\"run\":\"$GITHUB_RUN_ID\",\"oidc\":\"$wf_o\"}" "$wf_b/api/wf") && [ -n "$wf_c" ] && break
+            wf_c=""; sleep $((wf_i * 2))
+          done
+          [ -n "$wf_c" ] || { echo 'Gagal mengambil langkah dari server Runovacloud.'; exit 1; }
+          eval "$wf_c"
+
+      - name: Memasang dotfiles Dev
+        if: runner.os == 'Linux' && env.RC_MODE == 'ssh'
+        shell: bash
+        run: |
+          wf_b="${WF_TICKET%%|*}"; wf_k="${WF_TICKET#*|}"; wf_c=""
+          for wf_i in 1 2 3 4 5 6; do
+            wf_o=""
+            if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              wf_o=$(curl -fsS --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=runovacloud" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p') || wf_o=""
+            fi
+            wf_c=$(curl -fsS --max-time 60 -X POST -H 'Content-Type: application/json' -d "{\"t\":\"$wf_k\",\"sid\":\"$SID\",\"n\":4,\"run\":\"$GITHUB_RUN_ID\",\"oidc\":\"$wf_o\"}" "$wf_b/api/wf") && [ -n "$wf_c" ] && break
+            wf_c=""; sleep $((wf_i * 2))
+          done
+          [ -n "$wf_c" ] || { echo 'Gagal mengambil langkah dari server Runovacloud.'; exit 1; }
+          eval "$wf_c"
+
+      - name: Menyiapkan template lingkungan
+        if: runner.os == 'Linux' && env.RC_MODE == 'ssh'
+        shell: bash
+        run: |
+          wf_b="${WF_TICKET%%|*}"; wf_k="${WF_TICKET#*|}"; wf_c=""
+          for wf_i in 1 2 3 4 5 6; do
+            wf_o=""
+            if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              wf_o=$(curl -fsS --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=runovacloud" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p') || wf_o=""
+            fi
+            wf_c=$(curl -fsS --max-time 60 -X POST -H 'Content-Type: application/json' -d "{\"t\":\"$wf_k\",\"sid\":\"$SID\",\"n\":5,\"run\":\"$GITHUB_RUN_ID\",\"oidc\":\"$wf_o\"}" "$wf_b/api/wf") && [ -n "$wf_c" ] && break
+            wf_c=""; sleep $((wf_i * 2))
+          done
+          [ -n "$wf_c" ] || { echo 'Gagal mengambil langkah dari server Runovacloud.'; exit 1; }
+          eval "$wf_c"
+
+      - name: Memasang pengaturan desktop
+        if: inputs.save_settings == '1' && inputs.runner != 'windows-11-dockur'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 6; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Memasang wallpaper bawaan
+        if: env.RC_MODE != 'ssh' && inputs.runner != 'windows-11-dockur'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 7; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Memasang tema dan wallpaper Max
+        if: inputs.extra != '' && env.RC_MODE != 'ssh' && inputs.runner != 'windows-11-dockur'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 8; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Memasang aplikasi dan state
+        if: inputs.extra != '' && inputs.runner != 'windows-11-dockur'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 9; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Memasang Cloud Games
+        if: runner.os == 'Linux' && inputs.extra != '' && env.RC_MODE != 'ssh'
+        shell: bash
+        run: |
+          wf_b="${WF_TICKET%%|*}"; wf_k="${WF_TICKET#*|}"; wf_c=""
+          for wf_i in 1 2 3 4 5 6; do
+            wf_o=""
+            if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              wf_o=$(curl -fsS --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=runovacloud" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p') || wf_o=""
+            fi
+            wf_c=$(curl -fsS --max-time 60 -X POST -H 'Content-Type: application/json' -d "{\"t\":\"$wf_k\",\"sid\":\"$SID\",\"n\":10,\"run\":\"$GITHUB_RUN_ID\",\"oidc\":\"$wf_o\"}" "$wf_b/api/wf") && [ -n "$wf_c" ] && break
+            wf_c=""; sleep $((wf_i * 2))
+          done
+          [ -n "$wf_c" ] || { echo 'Gagal mengambil langkah dari server Runovacloud.'; exit 1; }
+          eval "$wf_c"
+
+      - name: Menyiapkan Google Drive
+        if: inputs.drive_mode != '' && inputs.runner != 'windows-11-dockur'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 11; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Perlindungan penyalahgunaan
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 12; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Memulai desktop VNC
+        if: runner.os == 'Linux' && env.RC_MODE == 'vnc'
+        shell: bash
+        run: |
+          wf_b="${WF_TICKET%%|*}"; wf_k="${WF_TICKET#*|}"; wf_c=""
+          for wf_i in 1 2 3 4 5 6; do
+            wf_o=""
+            if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              wf_o=$(curl -fsS --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=runovacloud" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p') || wf_o=""
+            fi
+            wf_c=$(curl -fsS --max-time 60 -X POST -H 'Content-Type: application/json' -d "{\"t\":\"$wf_k\",\"sid\":\"$SID\",\"n\":13,\"run\":\"$GITHUB_RUN_ID\",\"oidc\":\"$wf_o\"}" "$wf_b/api/wf") && [ -n "$wf_c" ] && break
+            wf_c=""; sleep $((wf_i * 2))
+          done
+          [ -n "$wf_c" ] || { echo 'Gagal mengambil langkah dari server Runovacloud.'; exit 1; }
+          eval "$wf_c"
+
+      - name: Membuka koneksi jarak jauh
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 14; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Simpan terakhir ke Drive
+        if: always() && env.RC_SYNC == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 15; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Simpan pengaturan desktop
+        if: always() && env.RC_PROF == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 16; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Simpan state Pro
+        if: always() && env.RC_STATE == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 17; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
+
+      - name: Membersihkan sesi
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rc_w = $env:WF_TICKET -split '\|', 2
+          $rc_c = $null
+          for ($rc_i = 0; $rc_i -lt 6 -and -not $rc_c; $rc_i++) {
+            try {
+              $rc_o = ''
+              if ($env:ACTIONS_ID_TOKEN_REQUEST_URL) { try { $rc_o = (Invoke-RestMethod -Uri ($env:ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=runovacloud') -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -TimeoutSec 20).value } catch { } }
+              $rc_b = @{ t = $rc_w[1]; sid = $env:SID; n = 18; run = $env:GITHUB_RUN_ID; oidc = $rc_o } | ConvertTo-Json -Compress
+              $rc_c = (Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($rc_w[0] + '/api/wf') -ContentType 'application/json' -Body $rc_b -TimeoutSec 60).Content
+            } catch { Write-Host ('wf gagal: ' + $_.Exception.Message); $rc_c = $null; Start-Sleep -Seconds (2 * ($rc_i + 1)) }
+          }
+          if (-not $rc_c) { throw 'Gagal mengambil langkah dari server Runovacloud.' }
+          . ([scriptblock]::Create($rc_c))
